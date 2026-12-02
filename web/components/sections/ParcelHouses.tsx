@@ -14,14 +14,24 @@ import { KV, Section } from "../ui";
 import { useYardArchitecture, YardArchitectureInfo } from "../useYardArchitecture";
 import { communitySpaces } from "@/lib/communitySpaces";
 import { COMMUNITY_KEYS, drawCommunity, EMPTY_SPACES } from "../communityLayers";
+import { complexOf } from "@/lib/complexPlan";
+import siteData from "@/lib/siteData.json";
 
 type Rec = Partial<Pick<Params, "angle" | "anchor" | "rows" | "localW" | "minLotRatio">>;
-// Айл бүрийн хашааны хэмжээ: 700 м² нь egazar-ын хөрш нэгж талбартай ижил 20×35 м; 5,000 м² нь урд 40×50 хашаа + тариалан
-const SIZES = { 700: { w: 20, d: 35, lpb: 8 }, 2000: { w: 40, d: 50, lpb: 4 }, 5000: { w: 100, d: 50, lpb: 2 } } as const;
+// Айл бүрийн хашааны хэмжээ (гүн 50 м): 5,000 ба 7,000 м² нь урд 40×50 хашаа + хашаалсан тариалан
+// 7,000 м²: 80.55×86.9 м, гол гудамж 10 м (8–10 м хотхоны дотоод зам) — 184 м хилд 2×86.9 + 10; 8 га-д 10 айл, орцны талд ≈33 м чөлөөт зурвас
+const SIZES = { 2000: { w: 40, d: 50, lpb: 4, mainW: 20 }, 5000: { w: 100, d: 50, lpb: 2, mainW: 20 }, 7000: { w: 7000 / 86.9, d: 86.9, lpb: 5, mainW: 10 } } as const;
 type Size = keyof typeof SIZES;
-const lotsOf = (size: Size): Partial<Params> => ({ mix: null, lotW: SIZES[size].w, lotD: SIZES[size].d, lotsPerBlock: SIZES[size].lpb, publicLots: 0 });
+const lotsOf = (size: Size): Partial<Params> => ({ mix: null, lotW: SIZES[size].w, lotD: SIZES[size].d, lotsPerBlock: SIZES[size].lpb, mainW: SIZES[size].mainW, publicLots: 0 });
+const ROAD = siteData.road as XY[];
+/** Хашаануудыг шороон замаас холын зах руу шахна (орцны талд чөлөөт зурвас үлдэнэ): замын тал +U бол −1. */
+function alignAway(ring: XY[], angle: number) {
+  const c: XY = [ring.reduce((s, q) => s + q[0], 0) / ring.length, ring.reduce((s, q) => s + q[1], 0) / ring.length], th = angle * Math.PI / 180;
+  const nearest = ROAD.reduce((b, q) => Math.hypot(q[0] - c[0], q[1] - c[1]) < Math.hypot(b[0] - c[0], b[1] - c[1]) ? q : b, ROAD[0]);
+  return ((nearest[0] - c[0]) * Math.cos(th) + (nearest[1] - c[1]) * Math.sin(th)) > 0 ? -1 : 1;
+}
 const HH_SIZE = 3.6;
-const L = Object.fromEntries(["green", ...COMMUNITY_KEYS, "streets", "asphalt", "roadmarks", "lots", "ground", "shadows", "bldg", "roofs", "cars", "trees", "foliage", "details", "labels", "nums", "site"].map(k => [k, modId(3, `hh-${k}`)]));
+const L = Object.fromEntries(["green", ...COMMUNITY_KEYS, "streets", "asphalt", "roadmarks", "lots", "ground", "shadows", "bldg", "roofs", "cars", "trees", "foliage", "details", "labels", "nums", "site", "cxSurf", "cxLines", "cxBldg", "cxTrees", "cxCars", "cxLabels"].map(k => [k, modId(3, `hh-${k}`)]));
 const fill = (color: string, outline = color, width = 0) => ({ type: "simple-fill", color, outline: { color: outline, width } });
 const unique = (field: string, items: [string, unknown][]) => ({ type: "unique-value", field, uniqueValueInfos: items.map(([value, symbol]) => ({ value, symbol })) });
 const surfaces = (items: Surface[], id: string) => items.map(p => ({ g: p.r, a: { k: p.k, color: p.color, id, role: p.role ?? "" } }));
@@ -80,7 +90,7 @@ export default function ParcelHouses({ ring, version, active, focusKey = 0 }: { 
   }, []);
   const result = useMemo(() => {
     if (!ring?.length || version == null || !recs[version]) return { plan: null, error: "" };
-    try { return { plan: runPlan([ring as Multi[number]], { ...DEFAULT_PARAMS, ...recs[version], ...lotsOf(size) }), error: "" }; }
+    try { return { plan: runPlan([ring as Multi[number]], { ...DEFAULT_PARAMS, ...recs[version], ...lotsOf(size), alignX: alignAway(ring[0] as XY[], recs[version].angle ?? 0) }), error: "" }; }
     catch { return { plan: null, error: "Энэ хилийн нэгж талбарын хуваалтыг тооцож чадсангүй." }; }
   }, [ring, version, recs, size]);
   const { plan } = result;
@@ -89,6 +99,8 @@ export default function ParcelHouses({ ring, version, active, focusKey = 0 }: { 
     const type = HOUSE_TYPES.find(t => t.id === key) ?? HOUSE_TYPES[0];
     return yardOf(l.id, l.poly, plan.streets, { ...type, garage: garageTypes[l.id] ?? type.garage }, SIZES[size].w);
   }).filter((y): y is Yard => !!y) : [], [plan, scheme, houseTypes, garageTypes, size]);
+  // Хотхоны нийтийн хэсэг: орц, харуул, орцны талбай, хүрээ хашаа, яаралтай гарц, гудамжны мод, холбох зам
+  const complex = useMemo(() => plan ? complexOf(plan, ROAD, yards.flatMap(y => y.cars.map(r => r[0]))) : null, [plan, yards]);
   const asphalt = useMemo(() => plan ? diff(plan.streets, edgeBand(plan.streets, 1.8)) : [], [plan]);
   const roadmarks = useMemo(() => plan ? yardRoadMarks(yards, plan.streets) : [], [plan, yards]);
   // Нийтийн ногоонд: хөлбөмбөг 40×20 м, сагсан бөмбөг 28×15 м, амрах талбай (багтвал)
@@ -124,6 +136,28 @@ export default function ParcelHouses({ ring, version, active, focusKey = 0 }: { 
     add("streets", "Явган зам, хашлага", plan.streets, "#d3cdbb");
     add("asphalt", "Дотоод авто зам", asphalt, "#555b5d");
     putLayer(map, utmLayer({ id: L.roadmarks, title: "Замын тэмдэглэгээ", geom: "polyline", fields: [], rows: roadmarks.map(g => ({ g, a: {} })), renderer: { type: "simple", symbol: { type: "simple-line", color: "#f4f0da", width: 0.7 } } }));
+    if (complex) {
+      const cxColors = [...new Set(complex.surfaces.map(q => q.color))];
+      putLayer(map, utmLayer({ id: L.cxSurf, title: "Хотхоны орцны талбай, зогсоол, холбох зам", geom: "polygon", fields: [{ name: "k", type: "string" }, { name: "color", type: "string" }],
+        rows: complex.surfaces.map(q => ({ g: q.r, a: { k: q.k, color: q.color } })), renderer: unique("color", cxColors.map(c => [c, fill(c)])) }));
+      const styles = [...new Set(complex.lines.map(q => `${q.color}:${q.width}`))];
+      putLayer(map, utmLayer({ id: L.cxLines, title: "Хотхоны хашаа, хаалга, зогсоолын шугам", geom: "polyline", fields: [{ name: "k", type: "string" }, { name: "style", type: "string" }],
+        rows: complex.lines.map(q => ({ g: q.r, a: { k: q.k, style: `${q.color}:${q.width}` } })), renderer: unique("style", styles.map(st => { const [color, width] = st.split(":"); return [st, { type: "simple-line", color, width: Number(width) }]; })) }));
+      const bColors = [...new Set(complex.buildings.map(q => q.color))];
+      putLayer(map, utmLayer({ id: L.cxBldg, title: "Харуул, трансформатор, худаг, хогийн цэг", geom: "polygon", fields: [{ name: "label", type: "string" }, { name: "h", type: "double" }, { name: "color", type: "string" }],
+        rows: complex.buildings.map(q => ({ g: q.r, a: { label: q.label, h: q.h, color: q.color } })),
+        renderer: is3d ? { ...unique("color", bColors.map(c => [c, { type: "polygon-3d", symbolLayers: [{ type: "extrude", size: 1, material: { color: c }, edges: { type: "solid", color: "#363d38", size: .4 } }] }])), visualVariables: [{ type: "size", field: "h", valueUnit: "meters" }] }
+          : unique("color", bColors.map(c => [c, fill(c, "#2b2b2b", .5)])) }));
+      putLayer(map, utmLayer({ id: L.cxTrees, title: "Гудамжны ба орцны мод", geom: "point", fields: [], rows: complex.trees.map(p => ({ g: p, a: {} })),
+        renderer: { type: "simple", symbol: is3d ? { type: "point-3d", symbolLayers: [{ type: "object", resource: { primitive: "cone" }, material: { color: "#3f7d3a" }, height: 6, width: 3.2, anchor: "bottom" }] }
+          : { type: "simple-marker", size: 9, color: [67, 111, 55, .95], outline: { color: [36, 64, 30, 1], width: .6 } } } }));
+      putLayer(map, utmLayer({ id: L.cxCars, title: "Зогсоол дахь машин", geom: "polygon", fields: [], rows: complex.cars.map(r => ({ g: r, a: {} })),
+        renderer: { type: "simple", symbol: is3d ? { type: "polygon-3d", symbolLayers: [{ type: "extrude", size: 1.5, material: { color: "#e8e8df" } }] } : fill("#e8e8df", "#6b7071", .4) } }));
+      putLayer(map, utmLayer({ id: L.cxLabels, title: "Хотхоны нийтийн хэсгийн нэр", geom: "point", fields: [{ name: "text", type: "string" }], maxScale: 0, minScale: 2500,
+        rows: [...complex.labels, ...complex.buildings.map(q => ({ p: q.r[0], text: q.label }))].map(q => ({ g: q.p, a: { text: q.text } })), renderer: { type: "simple", symbol: { type: "simple-marker", size: 0, color: [0, 0, 0, 0] } },
+        labelingInfo: [{ labelPlacement: "above-center", labelExpressionInfo: { expression: "$feature.text" }, symbol: { type: "text", color: "#18271b", haloColor: "#fffdf2", haloSize: 1, font: { size: 9, weight: "bold" } } }] }));
+      MOD_TIPS.set(L.cxBldg, a => ({ title: String(a.label), hue: String(a.color), rows: [["Өндөр", `${fmtN(Number(a.h), 1)} м`]] }));
+    }
     putLayer(map, utmLayer({ id: L.lots, title: "Айлын хашаа", geom: "polygon", fields: [{ name: "id", type: "string" }, { name: "area", type: "double" }],
       rows: plan.lots.map(l => ({ g: l.poly[0] as XY[][], a: { id: l.id, area: Math.round(l.area) } })), renderer: { type: "simple", symbol: fill("#527b35", "#e2d6b8", 0.6) } }));
     decoration("ground", "Хашааны зам, ногооны талбай", "parts");
@@ -165,7 +199,7 @@ export default function ParcelHouses({ ring, version, active, focusKey = 0 }: { 
     rendered.current = { map, view, plan, yards, dim };
     }, 150);
     return () => { window.clearTimeout(redraw); visible(false); };
-  }, [map, view, plan, yards, asphalt, roadmarks, spaces, active, dim]);
+  }, [map, view, plan, yards, asphalt, roadmarks, spaces, complex, active, dim]);
   useEffect(() => () => { Object.values(L).forEach(id => dropLayer(map, id)); rendered.current = null; }, [map]);
   useEffect(() => {
     if (!map) return;
@@ -210,7 +244,7 @@ export default function ParcelHouses({ ring, version, active, focusKey = 0 }: { 
   return <div className="parcelHouses">
     {dim === "3d" && <YardArchitectureInfo {...architecture} />}
     <div className="segTabs yardSizes" role="tablist" aria-label="Айлын хашааны хэмжээ">
-      {(Object.keys(SIZES).map(Number) as Size[]).map(k => <button key={k} role="tab" aria-selected={size === k} className={size === k ? "on" : ""} onClick={() => { setSize(k); setSelected(""); }}>{fmtN(k)} м²<small>{SIZES[k].w}×{SIZES[k].d} м</small></button>)}
+      {(Object.keys(SIZES).map(Number) as Size[]).map(k => <button key={k} role="tab" aria-selected={size === k} className={size === k ? "on" : ""} onClick={() => { setSize(k); setSelected(""); }}>{fmtN(k)} м²<small>{+SIZES[k].w.toFixed(2)}×{SIZES[k].d} м</small></button>)}
     </div>
     <Section title={`Нэг хашааны төлөвлөлт · ${fmtN(size)} м²`}>
       <div className="yardFocus"><select className="sel" aria-label="Харах айлын хашаа" value={preview?.id ?? ""} onChange={e => focusYard(e.target.value)}>{yards.map(y => <option key={y.id} value={y.id}>{y.id}</option>)}</select><button className="btn" disabled={!preview} onClick={() => preview && focusYard(preview.id)}>Газрын зурагт ойртуулах</button></div>
@@ -219,7 +253,7 @@ export default function ParcelHouses({ ring, version, active, focusKey = 0 }: { 
       {preview && <label className="yardTypeSelect"><span>{preview.id} · гаражийн хувилбар</span><select className="sel" value={preview.houseType.garage} onChange={e => setGarageTypes(current => ({ ...current, [preview.id]: e.target.value as HouseType["garage"] }))}>{(Object.keys(GARAGE_LABEL) as HouseType["garage"][]).map(k => <option key={k} value={k}>{GARAGE_LABEL[k]} · {k === "open" ? "1 машин" : `${GARAGE_SIZE.w * GARAGE_SIZE.d} м², 1 машин`}</option>)}</select></label>}
       {preview && <YardPreview yard={preview} />}
       {preview && <div className="yardDimensions"><b>Бүгд ижил масштабтай · нэг айлд нэг машин</b><KV rows={[
-        ["Хашаа", `${SIZES[size].w} × ${SIZES[size].d} м · ${fmtN(size)} м²${size === 5000 ? " (урд 40×50 хашаа + тариалан)" : ""}`],
+        ["Хашаа", `${+SIZES[size].w.toFixed(2)} × ${SIZES[size].d} м · ${fmtN(size)} м²${size === 5000 ? " (урд 40×50 хашаа + тариалан)" : size === 7000 ? " (бүтэн хашаа: зүлэг, жимс, ногоо, хүлэмж)" : ""}`],
         ["Байшин", `${preview.houseType.w} × ${preview.houseType.d} м · ${fmtN(preview.houseArea)} м² суурь`],
         [preview.houseType.garage === "open" ? "Зогсоол" : "Гараж", preview.houseType.garage === "open" ? `${PARKING_SIZE.w} × ${PARKING_SIZE.d} м · ${fmtN(PARKING_SIZE.w * PARKING_SIZE.d, 1)} м²` : `${GARAGE_SIZE.w} × ${GARAGE_SIZE.d} м · ${fmtN(preview.garageArea, 1)} м²`],
         ["Нэг машин", `${CAR_SIZE.w} × ${CAR_SIZE.d} м · ${fmtN(CAR_SIZE.w * CAR_SIZE.d, 1)} м²`],
@@ -227,7 +261,7 @@ export default function ParcelHouses({ ring, version, active, focusKey = 0 }: { 
       <ol className="yardLegend">{(Object.keys(PART) as PartKey[]).filter(k => !preview || preview.nums.some(q => q.n === PART[k].n) || preview.bldgs.some(b => b.k === k)).map(k => <li key={k}><span>{PART[k].n}</span><i style={{ background: PART[k].color }} /><span>{k === "parking" && preview ? GARAGE_LABEL[preview.houseType.garage] : PART[k].label}{k === "house" && preview && <small>{fmtN(preview.houseArea)} м² суурь · {preview.houseType.floors} давхар · {fmtN(preview.houseArea * preview.houseType.floors)} м² нийт</small>}{k === "parking" && preview && <small>{preview.garageArea ? `${fmtN(preview.garageArea, 1)} м² · ` : ""}1 машин · гудамж руу харсан гарц</small>}</span></li>)}</ol>
     </Section>
     <Section title="Газрын баланс">
-      <KV rows={[["Нийт талбай", `${fmtN(plan.metrics.site / 1e4, 2)} га`], ["Айлын хашаа", `${fmtN(plan.metrics.res)} м²`], ["Дотоод зам, явган зам", `${fmtN(plan.metrics.streets)} м²`], ["Нийтийн ногоон талбай", `${fmtN(plan.metrics.green)} м²`], ["Байшингийн суурь · нийт", `${fmtN(yards.reduce((s, y) => s + y.houseArea, 0))} м²`], ["Байшингийн давхрын талбай · нийт", `${fmtN(yards.reduce((s, y) => s + y.houseArea * y.houseType.floors, 0))} м²`], ["Залгаа гараж", `${yards.filter(y => y.houseType.garage === "attached").length} айл`], ["Тусдаа гараж", `${yards.filter(y => y.houseType.garage === "detached").length} айл`], ["Ил зогсоол", `${yards.filter(y => y.houseType.garage === "open").length} айл`], ["Хүн ам · өрх × 3.6", `${fmtN(pop)} хүн`]]} />
+      <KV rows={[["Нийт талбай", `${fmtN(plan.metrics.site / 1e4, 2)} га`], ["Айлын хашаа", `${fmtN(plan.metrics.res)} м²`], ["Дотоод зам, явган зам", `${fmtN(plan.metrics.streets)} м²`], ["Нийтийн ногоон талбай", `${fmtN(plan.metrics.green)} м²`], ["Байшингийн суурь · нийт", `${fmtN(yards.reduce((s, y) => s + y.houseArea, 0))} м²`], ["Байшингийн давхрын талбай · нийт", `${fmtN(yards.reduce((s, y) => s + y.houseArea * y.houseType.floors, 0))} м²`], ["Залгаа гараж", `${yards.filter(y => y.houseType.garage === "attached").length} айл`], ["Тусдаа гараж", `${yards.filter(y => y.houseType.garage === "detached").length} айл`], ["Ил зогсоол", `${yards.filter(y => y.houseType.garage === "open").length} айл`], ["Хүн ам · өрх × 3.6", `${fmtN(pop)} хүн`], ...(complex ? [["Орцны нийтийн талбай", complex.plazaM2 ? `${fmtN(complex.plazaM2)} м² · зогсоол ${complex.parkingBays}` : "—"], ["Шороон зам руу холбох зам", `${fmtN(complex.connectorM)} м`]] as [string, string][] : [])]} />
       {yards.length < n && <p className="statusErr">{n - yards.length} хашаанд гудамж руу харсан ирмэг олдсонгүй.</p>}
     </Section>
   </div>;

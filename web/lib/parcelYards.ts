@@ -30,7 +30,9 @@ export const PART = {
   shed: { n: 7, label: "Агуулах · 18 м²", color: "#86755d" },
   lawn: { n: 9, label: "Мод, зүлэг, цэцэрлэг", color: "#56813a" },
   gate: { n: 10, label: "Хашаа, урд талын хаалга", color: "#635947" },
-  field: { n: 11, label: "Тариалан, хадлан (5,000 м² хашаанд)", color: "#b29d5f" },
+  field: { n: 11, label: "Тариалангийн талбай (5,000 м² хашаанд)", color: "#b29d5f" },
+  orchard: { n: 12, label: "Жимсний цэцэрлэг", color: "#4f7a33" },
+  park: { n: 13, label: "Модтой зүлэг, амрах зам", color: "#6f9a4a" },
 } as const;
 export type PartKey = keyof typeof PART;
 export type Surface = { r: XY[]; color: string; k: PartKey; role?: "car" };
@@ -114,6 +116,7 @@ export function yardOf(id: string, poly: Multi, streets: Multi, house: HouseType
   const f = frameOf(poly, streets, front);
   if (!f) return null;
   if (f.W * f.D <= 1200) return compactYard(id, f, house);
+  if (f.W * f.D >= 6000 && f.D >= 70) return estateYard(id, f, house);
   if (f.W >= 60 && f.D >= 45) {
     const out = layoutYard(id, { ...f, W: 40, D: 50 }, house);
     out.frame = f;
@@ -282,12 +285,98 @@ function compactYard(id: string, f: YardFrame, house: HouseType): Yard {
   return out;
 }
 
-/** 5,000 м² (100×50 м) хашааны урд 40×50-аас бусад хэсэг: хашаагаар хүрээлсэн тариалан, ар талд хадлан. */
+/**
+ * 0.7 га (≈85.6×81.8 м) хотхоны бүтэн хашаа, метрээр (y = гудамжнаас гүн рүү). Мал, тариалан, хадлангүй:
+ * урд — хаалга, машины зам, гараж/зогсоол, байшин, зүлэг, цэцэг; дунд — асар ба BBQ, хүүхдийн тоглоомын талбай, ногоо, 2 хүлэмж;
+ * ар — жимсний цэцэрлэг, модтой зүлэг ба тойрог зам, агуулах; ар ба баруун захаар салхины хамгаалалтын мод.
+ */
+function estateYard(id: string, f: YardFrame, house: HouseType): Yard {
+  const out = emptyYard(id, f, house), W = f.W, D = f.D;
+  const { P, R, circle, surface, line, number, building } = kit(f, 1, 1, out);
+  const gW = GARAGE_SIZE.w, gD = GARAGE_SIZE.d, hw = house.w, hd = house.d;
+  const hx0 = W * 0.42 - hw / 2, hx1 = hx0 + hw, hy0 = 12, hy1 = hy0 + hd;
+  // Гараж: залгаа — байшингийн баруун талд урд шугамаараа; тусдаа — хаалганы дэргэд; ил — зогсоол
+  const gx = house.garage === "attached" ? hx1 + .5 : W - 13, gy = house.garage === "attached" ? hy0 : 8;
+  const gate0 = gx - .6, gate1 = gx + gW + .6, bayX = gx + (gW - PARKING_SIZE.w) / 2;
+  for (let x = 1; x < W - 1; x += 4) surface("lawn", "#638b42", R(x, 1, Math.min(x + 1.8, W - 1), D - 1));
+  // Зам: машины, явган (хаалганаас байшин), байшингаас ар хашаа хүрэх гол зам
+  surface("paved", "#cec8ba", R(gate0, .7, gate1, house.garage === "open" ? 1 + PARKING_SIZE.d : gy));
+  surface("paved", "#cec8ba", R(hx0 + hw / 2 - .8, 1, hx0 + hw / 2 + .8, hy0));
+  surface("paved", "#c9c3b5", R(hx0 - 1, hy0 - 1, hx1 + 1, hy1 + 1));
+  const spine = W * 0.62;
+  surface("paved", "#cfc8b9", R(hx1 + 1, hy1 - 1, spine + 1.5, hy1 + .5));
+  surface("paved", "#cfc8b9", R(spine, hy1 - 1, spine + 1.5, D - 8));
+  surface("parking", "#aaa99f", R(bayX, 1, bayX + PARKING_SIZE.w, 1 + PARKING_SIZE.d));
+  for (const x of [bayX, bayX + PARKING_SIZE.w]) line("parking", "#eeeadd", 0.65, [[x, 1], [x, 1 + PARKING_SIZE.d]]);
+  building("house", hx0, hy0, hx1, hy1, house.floors * HOUSE_FLOOR_HEIGHT, house.colors, house.roof);
+  out.houseArea = area([[out.bldgs[0].r]]);
+  out.label = P(hx0 + hw / 2, hy0 + hd / 2);
+  if (house.garage !== "open") {
+    building("parking", gx, gy, gx + gW, gy + gD, GARAGE_SIZE.h, house.colors, house.roof === "flat" ? "flat" : "gable");
+    out.garageArea = area([[out.bldgs[out.bldgs.length - 1].r]]);
+    line("parking", "#d6d8cd", 1.6, [[gx + (gW - 3.2) / 2, gy], [gx + (gW + 3.2) / 2, gy]]);
+  } else number("parking", gx + gW / 2, 4);
+  // Байшингийн ар: асар ба BBQ терасс, хүүхдийн тоглоомын талбай
+  surface("paved", "#b39976", R(hx0 - 9, hy1 + 2, hx0 - 1, hy1 + 9));
+  building("gazebo", hx0 - 8, hy1 + 3, hx0 - 2, hy1 + 7.5, 2.4, ["#bb8957", "#8c5d35", "#d5a46a", "#a47141"]);
+  surface("paved", "#d9c58f", R(4, 12, 13, 21));
+  // Ногоо ба 2 хүлэмж
+  const by0 = hy1 + 12, by1 = by0 + 12, bx0 = 14, bx1 = spine - 4;
+  surface("beds", "#b09a6b", R(bx0, by0, bx1, by1));
+  for (let x = bx0 + .4; x < bx1 - 1.5; x += 2.8) {
+    surface("beds", "#66543a", R(x, by0 + .5, x + 2.1, by1 - .5));
+    for (const dx of [0.45, 1.05, 1.65]) line("beds", dx === 1.05 ? "#91ad51" : "#4b722d", 0.9, [[x + dx, by0 + 1], [x + dx, by1 - 1]]);
+  }
+  for (const [i, gy0] of [by0, by0 + 6].entries()) {
+    building("greenhouse", 4, gy0, 10, gy0 + 4, 1.8, ["#a7cfc3", "#76a99f", "#c3ded2", "#a3cabc"], "gable", i === 0);
+    for (let x = 4.6; x < 10; x += 0.9) line("greenhouse", "#edf1dd", 0.55, [[x, gy0], [x, gy0 + 4]]);
+  }
+  let seed = 0;
+  const tree = (x: number, y: number, r: number, k: PartKey = "lawn") => {
+    const crown = circle(x, y, r + .4);
+    if (out.bldgs.some(b => crown.some(p => inside(p, [[b.r]])))) return;
+    out.trees.push({ p: P(x, y), r });
+    out.foliage.push({ k, color: ["#3a642d", "#526f2c", "#628539", "#436f37"][seed % 4], r: circle(x, y, r, seed) });
+    out.foliage.push({ k, color: ["#7e9d48", "#a3ad59", "#91ae57", "#6c984b"][seed % 4], r: circle(x - r * .24, y + r * .24, r * .62, seed + 1) });
+    seed++;
+  };
+  // Ар зүүн: модтой зүлэг, тойрог зам
+  const ly0 = by1 + 5, ly1 = D - 6, lx0 = 5, lx1 = spine - 4;
+  surface("park", "#6f9a4a", R(lx0, ly0, lx1, ly1));
+  line("park", "#d8cfb4", 1.4, [[lx0 + 3, ly0 + 3], [lx1 - 3, ly0 + 3], [lx1 - 3, ly1 - 3], [lx0 + 3, ly1 - 3], [lx0 + 3, ly0 + 3]]);
+  for (const [x, y] of [[lx0 + 9, ly0 + 8], [lx0 + 18, ly1 - 8], [lx1 - 12, ly0 + 9], [lx1 - 8, ly1 - 9], [(lx0 + lx1) / 2, (ly0 + ly1) / 2]]) tree(x, y, 2.2, "park");
+  for (const [x, y] of [[(lx0 + lx1) / 2 - 4, (ly0 + ly1) / 2 + 4], [(lx0 + lx1) / 2 + 5, (ly0 + ly1) / 2 - 3]]) {
+    for (let i = 0; i < 4; i++) out.foliage.push({ k: "park", color: ["#d6a2b4", "#f2d6c6", "#b28da9", "#dfc461"][i], r: circle(x + Math.cos(i * 1.6) * 0.6, y + Math.sin(i * 1.6) * 0.6, 0.55, i) });
+  }
+  number("park", (lx0 + lx1) / 2, ly0 + 3);
+  // Ар баруун: жимсний цэцэрлэг (4.5 м тор), агуулах
+  const ox0 = spine + 5, ox1 = W - 5, oy0 = hy1 + 6, oy1 = D - 6;
+  surface("orchard", "#5f8a3c", R(ox0 - 1.5, oy0 - 1.5, ox1 + 1.5, oy1 + 1.5));
+  building("shed", W - 6, oy0 - 1, W - 2, oy0 + 3.5, 2.4, ["#8a7962", "#655b4e", "#a4947a", "#7a6954"]);
+  for (let x = ox0; x <= ox1; x += 4.5) for (let y = oy0 + 5; y <= oy1; y += 4.5) tree(x, y, 1.3, "orchard");
+  number("orchard", (ox0 + ox1) / 2, (oy0 + oy1) / 2);
+  // Салхины хамгаалалт: ар ба баруун захаар; урд зүлэгт хэдэн мод
+  for (let x = 3; x < W - 2; x += 5) tree(x, D - 2.2, 1.6);
+  for (let y = 24; y < D - 6; y += 5) tree(2.2, y, 1.5);
+  for (const [x, y] of [[18, 5], [24, 7], [W - 24, 5]]) if (x + 2 < gate0 || x - 2 > gate1) tree(x, y, 1.6);
+  number("lawn", 18, 5); number("paved", hx0 + hw / 2, 5); number("beds", (bx0 + bx1) / 2, (by0 + by1) / 2); number("gate", (gate0 + gate1) / 2, 0.8);
+  // Нэг машин зогсоол дээр
+  const carX = bayX + (PARKING_SIZE.w - CAR_SIZE.w) / 2, carY = 1.5;
+  out.cars.push(R(carX, carY, carX + CAR_SIZE.w, carY + CAR_SIZE.d));
+  out.roofs.push({ k: "parking", role: "car", color: "#e8e8df", r: out.cars[0] });
+  for (const dy of [.7, 3.3]) out.roofs.push({ k: "parking", role: "car", color: "#354a54", r: R(carX + .15, carY + dy, carX + CAR_SIZE.w - .15, carY + dy + .6) });
+  // Хүрээ хашаа, урд хаалга
+  line("gate", "#e1d8bd", 1.25, [[gate0, 0.5], [0.5, 0.5], [0.5, D - .5], [W - .5, D - .5], [W - .5, 0.5], [gate1, 0.5]]);
+  line("gate", "#4f5549", 0.85, [[gate0, 0.5], [gate1, 0.5]]);
+  for (const x of [gate0, gate1]) surface("gate", "#d2c7ab", R(x - 0.45, 0.1, x + 0.45, 1.2));
+  return out;
+}
+
+/** 5,000 м² (100×50 м) хашааны урд 40×50-аас бусад хэсэг: хашаагаар хүрээлсэн тариалан. */
 function addField(out: Yard, f: YardFrame) {
   const { R, surface, line, number } = kit(f, 1, 1, out), W = f.W, D = f.D, x0 = 40.5, x1 = W - 1;
   surface("field", "#b7a46a", R(x0, 1, x1, D - 1));
-  for (let x = x0 + 1; x < x1 - 1.4; x += 3) surface("field", "#8f7d4e", R(x, 2, x + 1.4, D - 7));
-  surface("field", "#9fb36a", R(x0 + 1, D - 6, x1 - 1, D - 2));
+  for (let x = x0 + 1; x < x1 - 1.4; x += 3) surface("field", "#8f7d4e", R(x, 2, x + 1.4, D - 2));
   line("gate", "#e1d8bd", 1.25, [[39.5, .5], [W - .5, .5], [W - .5, D - .5], [39.5, D - .5]]);
   number("field", (x0 + x1) / 2, D / 2);
 }

@@ -24,12 +24,17 @@ export type Params = {
   anchor: { p: XY; pitch: number } | null;
   // Холимог хэмжээ: size = нэрлэсэн талбай (м²), share = талбайн зорилтот хувь. Нүүр = size / lotD; null бол бүгд lotW × lotD.
   mix: { size: number; share: number }[] | null;
+  // Төвийн цэцэрлэгт хүрээлэн: хоосон үлдэх зурвасыг хилийн захаас гол гудамжны оронд (гудамж | ногоон | гудамж) шилжүүлнэ.
+  // park = зурвасын өргөн, м (runPlan автоматаар олно); centerPark = false бол унтраана.
+  park?: number; centerPark?: boolean;
+  // Ижил тооны талбар өгөх торын байрлалуудаас талбаруудыг локал x-ийн аль зах руу шахах: −1 = бага, 1 = их (нөгөө захад чөлөөт зурвас үлдэнэ)
+  alignX?: number;
   // "double" = хоёр эгнээ ар араасаа (блок 2×гүн); "single" = эгнээ бүр өөрийн гудамжтай (хөрш Сансар гудамжны 50 м + 14 м шиг)
   rows: "double" | "single";
 };
 
 export const MIX_DEFAULT: NonNullable<Params["mix"]> = [
-  { size: 700, share: 20 }, { size: 2000, share: 40 }, { size: 4000, share: 20 }, { size: 5000, share: 20 },
+  { size: 2000, share: 40 }, { size: 4000, share: 20 }, { size: 5000, share: 20 }, { size: 7000, share: 20 },
 ];
 
 export const DEFAULT_PARAMS: Params = {
@@ -125,17 +130,19 @@ export function edgeBand(m: Multi, w: number): Multi {
 type Grid = { rows: { y0: number; y1: number; r: number }[]; cols: { x0: number; x1: number; c: number }[]; mainY: [number, number] };
 
 const blockDepth = (p: Params) => (p.rows === "single" ? 1 : 2) * p.lotD;
+/** Төвийн зурвасын хагас өргөн: гол гудамж, эсвэл (төвд цэцэрлэгт хүрээлэнтэй бол) туслах гудамж + хүрээлэнгийн хагас. */
+const halfBand = (p: Params) => ((p.park ?? 0) > 0 ? p.localW + p.park! / 2 : p.mainW / 2);
 
 function grid(bb: number[], c: XY, p: Params): Grid {
   const D2 = blockDepth(p), L = p.lotsPerBlock * p.lotW, yc = c[1] + p.oy;
   const rows: Grid["rows"] = [];
   // гол гудамжнаас дээш/доош блокийн эгнээ: [блок 2×гүн][туслах гудамж]...
-  for (let y = yc + p.mainW / 2, r = 0; y < bb[3]; y += D2 + p.localW, r++) rows.push({ y0: y, y1: y + D2, r });
-  for (let y = yc - p.mainW / 2, r = -1; y > bb[1]; y -= D2 + p.localW, r--) rows.push({ y0: y - D2, y1: y, r });
+  for (let y = yc + halfBand(p), r = 0; y < bb[3]; y += D2 + p.localW, r++) rows.push({ y0: y, y1: y + D2, r });
+  for (let y = yc - halfBand(p), r = -1; y > bb[1]; y -= D2 + p.localW, r--) rows.push({ y0: y - D2, y1: y, r });
   const step = L + p.localW, x0 = c[0] + p.ox - Math.ceil((c[0] + p.ox - bb[0]) / step + 1) * step;
   const cols: Grid["cols"] = [];
   for (let x = x0, k = 0; x < bb[2]; x += step, k++) if (x + L > bb[0]) cols.push({ x0: x, x1: x + L, c: k });
-  return { rows, cols, mainY: [yc - p.mainW / 2, yc + p.mainW / 2] };
+  return { rows, cols, mainY: [yc - halfBand(p), yc + halfBand(p)] };
 }
 
 type Cand = { x0: number; y0: number; x1: number; y1: number; a: number; g: Multi | null; row: number; col: number; i: number; top: boolean; access: Lot["access"]; trimmed: boolean };
@@ -219,11 +226,14 @@ function anchoredOy(F: ReturnType<typeof frame>, p: Params): number | null {
 export function optimise(siteUtm: Multi, p: Params, n = 10) {
   const F = frame(siteUtm, p), mx = p.lotsPerBlock * p.lotW + p.localW, my = blockDepth(p) + p.localW, fixedOy = anchoredOy(F, p);
   let best = { ox: p.ox, oy: fixedOy ?? p.oy, score: -1 };
-  for (let a = 0; a < (fixedOy == null ? n : 2 * n); a++) for (let b = 0; b < (fixedOy == null ? n : 1); b++) {
-    const q = { ...p, ox: fixedOy == null ? (a / n - 0.5) * mx : (a / (2 * n) - 0.5) * mx, oy: fixedOy ?? (b / n - 0.5) * my };
+  // Зангуутай (oy тогтмол) үед ox-ыг ≤2 м алхамаар: том талбар (жишээ нь 7,000 м²) хилд хэдхэн метрийн зайтай л багтана
+  const na = fixedOy == null ? n : Math.max(2 * n, Math.ceil(mx / 2));
+  for (let a = 0; a < na; a++) for (let b = 0; b < (fixedOy == null ? n : 1); b++) {
+    const q = { ...p, ox: fixedOy == null ? (a / n - 0.5) * mx : (a / na - 0.5) * mx, oy: fixedOy ?? (b / n - 0.5) * my };
     const { cands } = layLots(F.S, F.inner, F.bb, F.c0, q, false);
     const sumA = cands.reduce((s, k) => s + k.a, 0), trimN = cands.filter((k) => k.trimmed).length;
-    const score = p.mix?.length ? sumA * 10 - trimN * 1000 : cands.length * 1e7 + sumA - trimN * 100;
+    const meanX = cands.length ? cands.reduce((t, k) => t + (k.x0 + k.x1) / 2, 0) / cands.length - F.c0[0] : 0;
+    const score = (p.mix?.length ? sumA * 10 - trimN * 1000 : cands.length * 1e7 + sumA - trimN * 100) + (p.alignX ?? 0) * meanX * 1e-2;
     if (score > best.score) best = { ox: q.ox, oy: q.oy, score };
   }
   return { ox: best.ox, oy: best.oy };
@@ -231,7 +241,24 @@ export function optimise(siteUtm: Multi, p: Params, n = 10) {
 
 export function runPlan(siteUtm: Multi, input: Params): Plan {
   const p0 = input.search ? { ...input, ...optimise(siteUtm, input) } : input;
-  const p = !input.search && input.anchor ? { ...p0, oy: anchoredOy(frame(siteUtm, p0), p0) ?? p0.oy } : p0;
+  const p1 = !input.search && input.anchor ? { ...p0, oy: anchoredOy(frame(siteUtm, p0), p0) ?? p0.oy } : p0;
+  const F0 = frame(siteUtm, p1);
+  // Хилийн захад үлдэх хоосон зурвасыг (T дээд, B доод) төв рүү: доод эгнээг доод хил рүү, дээдийг дээд хил рүү түлхэнэ.
+  // Талбарын тоо, талбай буурахгүй бол л хэрэглэнэ.
+  let p = p1;
+  if (p1.centerPark !== false && !(p1.park ?? 0)) {
+    const base = layLots(F0.S, F0.inner, F0.bb, F0.c0, p1, false).cands;
+    if (base.length) {
+      const B = Math.min(...base.map((k) => k.y0)) - F0.bb[1], T = F0.bb[3] - Math.max(...base.map((k) => k.y1));
+      // 5 см нөөц: эргүүлсэн хилийн хөвөгч таслалаас болж захын талбар хилээс гарч «бүтэн биш» болохоос сэргийлнэ
+      const down = B > 0.5 ? B - 0.05 : 0, park = Math.floor(p1.mainW - 2 * p1.localW + T - 0.05 + down);
+      if (park >= 12) {
+        const q = { ...p1, park, oy: p1.oy - p1.mainW / 2 - down + p1.localW + park / 2 };
+        const alt = layLots(F0.S, F0.inner, F0.bb, F0.c0, q, false).cands, sum = (c: Cand[]) => c.reduce((t, k) => t + k.a, 0);
+        if (alt.length >= base.length && sum(alt) >= sum(base) - 1) p = q;
+      }
+    }
+  }
   const F = frame(siteUtm, p), { S, inner, bb, c0, th } = F;
   const { G, cands } = layLots(S, inner, bb, c0, p, true);
   const warnings: string[] = [];
@@ -239,6 +266,9 @@ export function runPlan(siteUtm: Multi, input: Params): Plan {
   // Блок (локал) — гудамжаар хүрээлэгдсэн тэгш өнцөгт; хилээр тайрна
   const rowsSorted = [...G.rows].sort((a, b) => b.y0 - a.y0), rowName = new Map(rowsSorted.map((r, k) => [r.r, String.fromCharCode(65 + k)]));
   const blocks = G.rows.flatMap((r) => G.cols.map((c) => ({ id: `${rowName.get(r.r)}${c.c - Math.min(...G.cols.map((k) => k.c)) + 1}`, poly: inter([rect(c.x0, r.y0, c.x1, r.y1)], inner) }))).filter((b) => b.poly.length);
+  // Төвийн цэцэрлэгт хүрээлэн: багана бүрд (хөндлөн гудамж дундуур нь үргэлжилнэ) — блокт тооцож ногоон болно
+  const yPark = (G.mainY[0] + G.mainY[1]) / 2, parkW = p.park ?? 0;
+  if (parkW > 0) blocks.push(...G.cols.map((c) => ({ id: `П${c.c - Math.min(...G.cols.map((k) => k.c)) + 1}`, poly: inter([rect(c.x0, yPark - parkW / 2, c.x1, yPark + parkW / 2)], inner) })).filter((b) => b.poly.length));
   const blockU = union(blocks.map((b) => b.poly));
 
   // Дугаарлалт: дээрээс доош, баруунаас зүүн (локал тор)
@@ -287,7 +317,7 @@ export function runPlan(siteUtm: Multi, input: Params): Plan {
 
   // Гудамжны тэнхлэг: эгнээ хоорондын (ба захын) хэвтээ, блок хоорондын босоо зурвасын голоор; гудамжны полигон дотор 2 м алхамаар
   const ys = [...G.rows].sort((a, b) => a.y0 - b.y0), xs = [...G.cols].sort((a, b) => a.x0 - b.x0);
-  const hY = [ys[0] && ys[0].y0 - p.localW / 2, ...ys.slice(1).map((r, i) => (ys[i].y1 + r.y0) / 2), ys.at(-1) && ys.at(-1)!.y1 + p.localW / 2].filter((v): v is number => v != null);
+  const hY = [ys[0] && ys[0].y0 - p.localW / 2, ...ys.slice(1).flatMap((r, i) => parkW > 0 && r.r === 0 ? [ys[i].y1 + p.localW / 2, r.y0 - p.localW / 2] : [(ys[i].y1 + r.y0) / 2]), ys.at(-1) && ys.at(-1)!.y1 + p.localW / 2].filter((v): v is number => v != null);
   const vX = [xs[0] && xs[0].x0 - p.localW / 2, ...xs.slice(1).map((c, i) => (xs[i].x1 + c.x0) / 2), xs.at(-1) && xs.at(-1)!.x1 + p.localW / 2].filter((v): v is number => v != null);
   const runs = (pt: (t: number) => XY, t0: number, t1: number) => {
     const out: XY[][] = [];

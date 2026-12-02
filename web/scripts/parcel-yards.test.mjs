@@ -79,10 +79,10 @@ for (const feature of boundaries.features.filter(f => /хувилбар [12]$/.t
   });
 }
 
-// 02 «Айл бүрт» хашааны хэмжээ: 700 м² (20×35, авсаархан) ба 5,000 м² (100×50, урд хашаа + тариалан)
-for (const feature of boundaries.features.filter(f => /хувилбар \d$/.test(f.properties.name))) for (const [w, d, lpb] of [[20, 35, 8], [100, 50, 2]]) {
+// Хашааны хэмжээ: 700 м² (20×35, авсаархан загвар) ба 5,000/7,000 м² (100/140×50, урд хашаа + тариалан)
+for (const feature of boundaries.features.filter(f => /хувилбар \d$/.test(f.properties.name))) for (const [w, d, lpb] of [[20, 35, 8], [100, 50, 2], [140, 50, 2], [7000 / 86.9, 86.9, 5]]) {
   const pr = feature.properties;
-  const plan = runPlan([[pr.utm49]], { ...DEFAULT_PARAMS, angle: pr.angle, anchor: pr.anchor, rows: pr.rows, localW: pr.localW, minLotRatio: 1, mix: null, lotW: w, lotD: d, lotsPerBlock: lpb, publicLots: 0 });
+  const plan = runPlan([[pr.utm49]], { ...DEFAULT_PARAMS, angle: pr.angle, anchor: pr.anchor, rows: pr.rows, localW: pr.localW, minLotRatio: 1, mix: null, lotW: w, lotD: d, lotsPerBlock: lpb, publicLots: 0, ...(d > 80 ? { mainW: 10 } : {}) });
   test(`${pr.name}: ${w}×${d} м хашаа — нэг машин, барилга давхцахгүй, хашаан дотроо`, () => {
     assert.ok(plan.lots.length > 0);
     for (const [i, lot] of plan.lots.entries()) {
@@ -94,7 +94,7 @@ for (const feature of boundaries.features.filter(f => /хувилбар \d$/.tes
       for (const b of yard.bldgs) assert.ok(area(inter([[yard.cars[0]]], [[b.r]])) < .01, `${lot.id}: car clear of ${b.k}`);
       for (let a = 0; a < yard.bldgs.length; a++) for (let b = a + 1; b < yard.bldgs.length; b++)
         assert.ok(area(inter([[yard.bldgs[a].r]], [[yard.bldgs[b].r]])) < .05, `${lot.id}: ${yard.bldgs[a].k}/${yard.bldgs[b].k}`);
-      if (w === 100) assert.ok(yard.nums.some(q => q.n === 11), `${lot.id}: field`);
+      if (w >= 60 && d <= 50) assert.ok(yard.nums.some(q => q.n === 11), `${lot.id}: field`);
     }
   });
 }
@@ -107,5 +107,27 @@ test("700 м² хашаанд хүлэмж 6×4 м байна", () => {
     const gh = yard.bldgs.filter(b => b.k === "greenhouse");
     assert.equal(gh.length, 1, lot.id);
     assert.ok(Math.abs(area([[gh[0].r]]) - 24) < .05, `${lot.id}: 24 м²`);
+  }
+});
+
+test("7,000 м² (80.55×86.9, гудамж 10 м): хувилбар 1-д 10 айл, тус бүр яг 7,000 м²", () => {
+  for (const n of [1]) {
+    const pr = boundaries.features.find(f => f.properties.name === `8 га · хувилбар ${n}`).properties;
+    const plan = runPlan([[pr.utm49]], { ...DEFAULT_PARAMS, angle: pr.angle, anchor: pr.anchor, rows: pr.rows, localW: pr.localW, minLotRatio: 1, mix: null, lotW: 7000 / 86.9, lotD: 86.9, lotsPerBlock: 5, mainW: 10, publicLots: 0 });
+    assert.equal(plan.metrics.resCount, 10, `хувилбар ${n}`);
+    for (const l of plan.lots) assert.ok(Math.abs(l.area - 7000) < 0.5, `${l.id}: ${l.area}`);
+  }
+});
+
+test("0.7 га хотхоны хашаа: жимс, модтой зүлэг, 2 хүлэмж; тариалангүй", () => {
+  const pr = boundaries.features.find(f => f.properties.name === "8 га · хувилбар 1").properties;
+  const plan = runPlan([[pr.utm49]], { ...DEFAULT_PARAMS, angle: pr.angle, anchor: pr.anchor, rows: pr.rows, localW: pr.localW, minLotRatio: 1, mix: null, lotW: 7000 / 86.9, lotD: 86.9, lotsPerBlock: 5, mainW: 10, publicLots: 0 });
+  for (const [i, lot] of plan.lots.entries()) {
+    const yard = yardOf(lot.id, lot.poly, plan.streets, HOUSE_TYPES[i % HOUSE_TYPES.length], 7000 / 86.9);
+    const ns = new Set(yard.nums.map(q => q.n));
+    assert.ok(ns.has(12) && ns.has(13), `${lot.id}: orchard, park`);
+    assert.ok(!ns.has(11) && !yard.parts.some(p => p.k === "field"), `${lot.id}: no field`);
+    assert.equal(yard.bldgs.filter(b => b.k === "greenhouse").length, 2);
+    assert.ok(yard.trees.length > 40, `${lot.id}: trees ${yard.trees.length}`);
   }
 });

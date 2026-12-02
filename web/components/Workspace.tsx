@@ -7,14 +7,16 @@ import { corners, DEFAULT_PARAMS, MIX_DEFAULT, runPlan, type Multi, type Params,
 import { toLL, toUtm } from "@/lib/proj";
 import { dropLayer, modId, MOD_CLICKS, MOD_TIPS, putLayer, utmLayer } from "@/lib/modmap";
 import { useMapCtx } from "./MapCtx";
+import SiteSuitability from "./SiteSuitability";
 
 type FC = GeoJSON.FeatureCollection;
-// Гүн 50 м (хөрш нэгж талбартай ижил), нүүр нь хэмжээнээс; 700 м² нь egazar-ын хөрш нэгж талбартай ижил 20×35 м
-const DIMS: Record<number, [number, number]> = { 700: [20, 35] };
-const PRESETS = [700, 2000, 4000, 5000].map((size) => {
-  const [w, d] = DIMS[size] ?? [size / 50, 50];
-  return { k: `${size.toLocaleString("en-US")} м²`, w, d, t: `${w}×${d} м`,
-    note: size === 2000 ? "Хөршийн жишиг — Сансар гудамжны одоо байгаа нэгж талбартай ижил" : size === 700 ? "Хөршийн жишиг — egazar-ын 700 м² нэгж талбарууд (2112002309 г.м.) 20×35 м" : "" };
+// Гүн 50 м (хөрш нэгж талбартай ижил), нүүр нь хэмжээнээс
+// 7,000 м²: 80.55×86.9 м (яг 7,000 м²), хотхоны дотоод зам 10 м — 184 м хилд 2×86.9 + 10 (0.2 м нөөц), блокт 5 → 8 га-д 10 айл
+const DIMS: Record<number, [number, number, number, number]> = { 7000: [7000 / 86.9, 86.9, 5, 10] };
+const PRESETS = [2000, 4000, 5000, 7000].map((size) => {
+  const [w, d, lpb, mainW] = DIMS[size] ?? [size / 50, 50, undefined, DEFAULT_PARAMS.mainW];
+  return { k: `${size.toLocaleString("en-US")} м²`, w, d, lpb, mainW, t: `${+w.toFixed(2)}×${+d.toFixed(2)} м`,
+    note: size === 2000 ? "Хөршийн жишиг — Сансар гудамжны одоо байгаа нэгж талбартай ижил" : size === 7000 ? "0.7 га — сумын төвд үнэгүй өмчлүүлэх 0.5 га-гаас их (ШАЛГАХ)" : "" };
 });
 const f0 = (v: number) => Math.round(v).toLocaleString("en-US");
 const f1 = (v: number, d = 1) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -25,7 +27,7 @@ const llPolygon = (utm: XY[][]) => new Polygon({ rings: utm.map((r) => r.map(toL
 type Group = { angle: number; n: number; dist: number; lotW: number; lotD: number; pitch: number; anchor: XY; example: string };
 // Хилийн файлд хадгалсан санал болгох тохиргоо (web/scripts/design-site-*.mjs)
 type Recommended = Partial<Pick<Params, "angle" | "lotW" | "lotD" | "lotsPerBlock" | "mix" | "minLotRatio" | "anchor" | "rows" | "localW">>;
-const SIZES = [700, 2000, 4000, 5000];
+const SIZES = [2000, 4000, 5000, 7000];
 const INITIAL_LOTS: Partial<Params> = { mix: null, lotW: 40, lotD: 50, lotsPerBlock: 4 };
 // Хилийн хувилбар солиход зөвхөн хил/гудамжны тохиргоо солигдоно — нэгж талбарын хэмжээний сонголт хэвээр
 const boundaryRec = ({ angle, anchor, rows, localW, minLotRatio }: Recommended): Recommended =>
@@ -76,6 +78,8 @@ export default function Workspace({ egazarOn, setEgazarOn }: { egazarOn: boolean
   }, []);
 
   const dRing = useDeferredValue(ring), dParams = useDeferredValue(params);
+  const suitAngles = useMemo(() => [...new Set((boundary?.versions ?? []).map((v) => v.rec.angle).filter((a): a is number => a != null))], [boundary]);
+  const suitVersions = useMemo(() => (boundary?.versions ?? []).map((v) => ({ n: v.n, ring: ringUtm(v.ring)[0][0] })), [boundary]);
   const { plan, planErr } = useMemo((): { plan: Plan | null; planErr: string | null } => {
     if (dRing.length < 3) return { plan: null, planErr: null };
     try { return { plan: runPlan(ringUtm(dRing), dParams), planErr: null }; } catch (e) { return { plan: null, planErr: `Төлөвлөлт тооцоход алдаа: ${(e as Error).message}` }; }
@@ -188,7 +192,7 @@ export default function Workspace({ egazarOn, setEgazarOn }: { egazarOn: boolean
         </> : <>
           <div className="presets">
             {PRESETS.map((p) => (
-              <button key={p.k} className={params.lotW === p.w && params.lotD === p.d ? "preset on" : "preset"} onClick={() => setParams((q) => ({ ...q, lotW: p.w, lotD: p.d }))} title={p.note}>
+              <button key={p.k} className={params.lotW === p.w && params.lotD === p.d ? "preset on" : "preset"} onClick={() => setParams((q) => ({ ...q, lotW: p.w, lotD: p.d, mainW: p.mainW, ...(p.lpb ? { lotsPerBlock: p.lpb } : {}) }))} title={p.note}>
                 <b>{p.k}</b><small>{p.t}</small>
               </button>
             ))}
@@ -243,6 +247,10 @@ export default function Workspace({ egazarOn, setEgazarOn }: { egazarOn: boolean
           <span><i className="ln" />Хил</span>
         </div>
         <label className="check"><input type="checkbox" checked={egazarOn} onChange={(e) => setEgazarOn(e.target.checked)} /><i className="swEgazar" />egazar-ын одоо байгаа нэгж талбар</label>
+      </Sec>
+
+      <Sec n="6" title="Газрын тохиромж (DEM)" open={false}>
+        <SiteSuitability versions={suitVersions} current={version} angles={suitAngles} />
       </Sec>
     </>
   );
